@@ -51,7 +51,14 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MaterialTheme {
-                Column(
+
+                var showLichess by remember { mutableStateOf(false) }
+
+                if (showLichess) {
+                    LichessScreen(
+                        onBack = { showLichess = false }
+                    )
+                } else Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .safeDrawingPadding()
@@ -78,6 +85,10 @@ class MainActivity : ComponentActivity() {
                         enabled = connected || connecting
                     ) {
                         Text("Disconnect")
+                    }
+
+                    OutlinedButton(onClick = { showLichess = true }) {
+                        Text("Open Lichess")
                     }
 
                     HorizontalDivider()
