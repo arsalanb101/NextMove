@@ -37,6 +37,18 @@ fun LichessScreen(onBack: () -> Unit) {
     var gameStatus by remember { mutableStateOf("No game") }
     var moves by remember { mutableStateOf("") }
 
+    var myId by remember { mutableStateOf("") }
+    var myColor by remember { mutableStateOf("") }
+
+    var moveInput by remember { mutableStateOf("") }
+    var moveStatus by remember { mutableStateOf("") }
+
+    var submitting by remember { mutableStateOf(false) }
+
+    var pendingMove by remember {
+        mutableStateOf<Pair<Int, String>?>(null)
+    }
+
     suspend fun authenticate() {
 
         loading = true
@@ -45,6 +57,8 @@ fun LichessScreen(onBack: () -> Unit) {
 
         try {
             val username = client.getAccount(token.trim())
+
+            myId = username
 
             withContext(Dispatchers.IO) {
                 tokenStore.save(token.trim())
@@ -157,6 +171,9 @@ fun LichessScreen(onBack: () -> Unit) {
 
                     streaming = true
                     moves = ""
+                    myColor = ""
+                    pendingMove = null
+                    moveStatus = ""
                     gameStatus = "Connecting..."
 
                     streamJob = scope.launch {
@@ -170,17 +187,49 @@ fun LichessScreen(onBack: () -> Unit) {
                                 when (event.optString("type")) {
 
                                     "gameFull" -> {
-                                        val state =
-                                            event.getJSONObject("state")
+
+                                        val whiteId = event
+                                            .getJSONObject("white")
+                                            .optString("id")
+
+                                        val blackId = event
+                                            .getJSONObject("black")
+                                            .optString("id")
+
+                                        myColor = when {
+                                            whiteId.equals(myId, ignoreCase = true) -> "white"
+                                            blackId.equals(myId, ignoreCase = true) -> "black"
+                                            else -> ""
+                                        }
+
+                                        val state = event.getJSONObject("state")
+
                                         moves = state.getString("moves")
-                                        gameStatus =
-                                            state.getString("status")
+                                        gameStatus = state.getString("status")
                                     }
 
                                     "gameState" -> {
+
                                         moves = event.getString("moves")
-                                        gameStatus =
-                                            event.getString("status")
+                                        gameStatus = event.getString("status")
+                                    }
+                                }
+
+                                val history = moves.split(" ").filter {
+                                    it.isNotBlank()
+                                }
+
+                                pendingMove?.let { (index, expectedMove) ->
+
+                                    if (history.size > index) {
+
+                                        moveStatus = if (history[index] == expectedMove) {
+                                            "Move confirmed: $expectedMove"
+                                        } else {
+                                            "Server position changed. Review moves."
+                                        }
+
+                                        pendingMove = null
                                     }
                                 }
                             }
@@ -218,6 +267,125 @@ fun LichessScreen(onBack: () -> Unit) {
             )
 
             Text(moves.ifBlank { "No moves yet" })
+            HorizontalDivider()
+
+            val moveList = moves.split(" ").filter {
+                it.isNotBlank()
+            }
+
+            val currentTurn = if (moveList.size % 2 == 0) {
+                "white"
+            } else {
+                "black"
+            }
+
+            val isMyTurn = currentTurn == myColor
+
+            Text("Playing as: $myColor")
+            Text("Current turn: $currentTurn")
+
+            if (myColor.isNotEmpty()) {
+
+                ChessBoard(
+                    moves = moves,
+                    playerColor = myColor,
+
+                    canMove = streaming &&
+                            gameStatus == "started" &&
+                            isMyTurn &&
+                            !submitting &&
+                            pendingMove == null,
+
+                    onMoveSelected = { move ->
+                        moveInput = move
+                    }
+                )
+            }
+
+            OutlinedTextField(
+                value = moveInput,
+                onValueChange = { moveInput = it },
+                label = { Text("Move (e.g. e2e4)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Button(
+                enabled = streaming &&
+                        gameStatus == "started" &&
+                        myColor.isNotEmpty() &&
+                        isMyTurn &&
+                        !submitting &&
+                        pendingMove == null &&
+                        moveInput.trim().matches(
+                            Regex("[a-h][1-8][a-h][1-8][qrbn]?")
+                        ),
+
+                onClick = {
+
+                    val requestedMove = moveInput.trim()
+
+                    pendingMove = Pair(
+                        moveList.size,
+                        requestedMove
+                    )
+
+                    submitting = true
+                    moveStatus = "Submitting..."
+
+                    scope.launch {
+
+                        try {
+
+                            val code = client.submitMove(
+                                token.trim(),
+                                gameId.trim(),
+                                requestedMove
+                            )
+
+                            if (code in 200..299) {
+
+                                moveInput = ""
+
+                                if (pendingMove != null) {
+                                    moveStatus = "Waiting for confirmation..."
+                                }
+
+                            } else if (code in 400..499 && code != 429) {
+
+                                pendingMove = null
+                                moveStatus = "Move rejected: HTTP $code"
+
+                            } else {
+
+                                if (pendingMove != null) {
+                                    moveStatus =
+                                        "Uncertain result. Check game and reconnect."
+                                }
+                            }
+
+                        } catch (e: CancellationException) {
+
+                            throw e
+
+                        } catch (e: Exception) {
+
+                            if (pendingMove != null) {
+                                moveStatus =
+                                    "Connection error. Check game and reconnect."
+                            }
+
+                        } finally {
+
+                            submitting = false
+                        }
+                    }
+                }
+            ) {
+                Text("Submit move")
+            }
+
+            Text(moveStatus)
         }
 
         OutlinedButton(onClick = onBack) {

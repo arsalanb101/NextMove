@@ -1,6 +1,6 @@
 package com.nextmove.chess
 
-
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -105,6 +105,32 @@ class LichessClient {
 
         awaitClose {
             call.cancel()
+        }
+    }
+
+    suspend fun submitMove(
+        token: String,
+        gameId: String,
+        move: String
+    ): Int {
+
+        return withContext(Dispatchers.IO) {
+
+            val request = Request.Builder()
+                .url(
+                    "https://lichess.org/api/board/game/$gameId/move/$move"
+                )
+                .header("Authorization", "Bearer $token")
+                .post(ByteArray(0).toRequestBody())
+                .build()
+
+            val moveClient = client.newBuilder()
+                .retryOnConnectionFailure(false)
+                .build()
+
+            moveClient.newCall(request).execute().use { response ->
+                response.code
+            }
         }
     }
 }
