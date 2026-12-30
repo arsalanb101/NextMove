@@ -13,7 +13,13 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
 
 @Composable
-fun LichessScreen(onBack: () -> Unit) {
+fun LichessScreen(
+    onBack: () -> Unit,
+    hardwareConnected: Boolean,
+    hardwarePressCount: Int,
+    hardwareLastButton: String,
+    onLedCommand: (Char) -> Unit
+) {
 
     val context = LocalContext.current
 
@@ -49,6 +55,101 @@ fun LichessScreen(onBack: () -> Unit) {
         mutableStateOf<Pair<Int, String>?>(null)
     }
 
+    var handledHardwarePress by remember {
+        mutableStateOf(hardwarePressCount)
+    }
+    fun canSubmitMove(): Boolean {
+
+        val history = moves.split(" ").filter {
+            it.isNotBlank()
+        }
+
+        val turn = if (history.size % 2 == 0) {
+            "white"
+        } else {
+            "black"
+        }
+
+        return streaming &&
+                gameStatus == "started" &&
+                myColor.isNotEmpty() &&
+                turn == myColor &&
+                !submitting &&
+                pendingMove == null &&
+                moveInput.trim().matches(
+                    Regex("[a-h][1-8][a-h][1-8][qrbn]?")
+                )
+    }
+
+    fun submitSelectedMove() {
+
+        if (!canSubmitMove()) return
+
+        val requestedMove = moveInput.trim()
+
+        val history = moves.split(" ").filter {
+            it.isNotBlank()
+        }
+
+        pendingMove = Pair(
+            history.size,
+            requestedMove
+        )
+
+        submitting = true
+        moveStatus = "Submitting..."
+
+        scope.launch {
+
+            try {
+
+                val code = client.submitMove(
+                    token.trim(),
+                    gameId.trim(),
+                    requestedMove
+                )
+
+                if (code in 200..299) {
+
+                    moveInput = ""
+
+                    if (pendingMove != null) {
+                        moveStatus = "Waiting for confirmation..."
+                    }
+
+                } else if (code in 400..499 && code != 429) {
+
+                    pendingMove = null
+                    moveStatus = "Move rejected: HTTP $code"
+
+                } else if (code == 429) {
+
+                    moveStatus =
+                        "Rate limited. Wait 60 seconds before reconnecting."
+
+                } else if (pendingMove != null) {
+
+                    moveStatus =
+                        "Uncertain result. Check game and reconnect."
+                }
+
+            } catch (e: CancellationException) {
+
+                throw e
+
+            } catch (e: Exception) {
+
+                if (pendingMove != null) {
+                    moveStatus =
+                        "Connection error. Check game and reconnect."
+                }
+
+            } finally {
+
+                submitting = false
+            }
+        }
+    }
     suspend fun authenticate() {
 
         loading = true
@@ -75,7 +176,21 @@ fun LichessScreen(onBack: () -> Unit) {
             loading = false
         }
     }
+    LaunchedEffect(hardwarePressCount) {
 
+        if (hardwarePressCount != handledHardwarePress) {
+
+            handledHardwarePress = hardwarePressCount
+
+            if (
+                hardwareConnected &&
+                hardwareLastButton == "1"
+            ) {
+
+                submitSelectedMove()
+            }
+        }
+    }
     // Automatically restore the saved token.
     LaunchedEffect(Unit) {
 
@@ -107,6 +222,14 @@ fun LichessScreen(onBack: () -> Unit) {
         )
 
         Text(status)
+
+        Text(
+            if (hardwareConnected) {
+                "ESP32: Connected"
+            } else {
+                "ESP32: Disconnected"
+            }
+        )
 
         if (!authenticated) {
 
@@ -210,7 +333,45 @@ fun LichessScreen(onBack: () -> Unit) {
 
                                     "gameState" -> {
 
-                                        moves = event.getString("moves")
+                                        val previousMoves = moves.split(" ").filter {
+                                            it.isNotBlank()
+                                        }
+
+                                        val updatedMoves = event.getString("moves")
+
+                                        val newMoves = updatedMoves.split(" ").filter {
+                                            it.isNotBlank()
+                                        }
+
+                                        if (
+                                            myColor.isNotEmpty() &&
+                                            newMoves.size > previousMoves.size &&
+                                            newMoves.take(previousMoves.size) == previousMoves
+                                        ) {
+
+                                            val opponentMoved =
+                                                (previousMoves.size until newMoves.size)
+                                                    .any { index ->
+
+                                                        val color = if (index % 2 == 0) {
+                                                            "white"
+                                                        } else {
+                                                            "black"
+                                                        }
+
+                                                        color != myColor
+                                                    }
+
+                                            if (opponentMoved) {
+                                                onLedCommand('2')
+                                            }
+                                        }
+
+                                        if (updatedMoves != moves) {
+                                            moveInput = ""
+                                        }
+
+                                        moves = updatedMoves
                                         gameStatus = event.getString("status")
                                     }
                                 }
@@ -311,76 +472,8 @@ fun LichessScreen(onBack: () -> Unit) {
             )
 
             Button(
-                enabled = streaming &&
-                        gameStatus == "started" &&
-                        myColor.isNotEmpty() &&
-                        isMyTurn &&
-                        !submitting &&
-                        pendingMove == null &&
-                        moveInput.trim().matches(
-                            Regex("[a-h][1-8][a-h][1-8][qrbn]?")
-                        ),
-
-                onClick = {
-
-                    val requestedMove = moveInput.trim()
-
-                    pendingMove = Pair(
-                        moveList.size,
-                        requestedMove
-                    )
-
-                    submitting = true
-                    moveStatus = "Submitting..."
-
-                    scope.launch {
-
-                        try {
-
-                            val code = client.submitMove(
-                                token.trim(),
-                                gameId.trim(),
-                                requestedMove
-                            )
-
-                            if (code in 200..299) {
-
-                                moveInput = ""
-
-                                if (pendingMove != null) {
-                                    moveStatus = "Waiting for confirmation..."
-                                }
-
-                            } else if (code in 400..499 && code != 429) {
-
-                                pendingMove = null
-                                moveStatus = "Move rejected: HTTP $code"
-
-                            } else {
-
-                                if (pendingMove != null) {
-                                    moveStatus =
-                                        "Uncertain result. Check game and reconnect."
-                                }
-                            }
-
-                        } catch (e: CancellationException) {
-
-                            throw e
-
-                        } catch (e: Exception) {
-
-                            if (pendingMove != null) {
-                                moveStatus =
-                                    "Connection error. Check game and reconnect."
-                            }
-
-                        } finally {
-
-                            submitting = false
-                        }
-                    }
-                }
+                enabled = canSubmitMove(),
+                onClick = { submitSelectedMove() }
             ) {
                 Text("Submit move")
             }

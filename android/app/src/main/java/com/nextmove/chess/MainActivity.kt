@@ -56,7 +56,13 @@ class MainActivity : ComponentActivity() {
 
                 if (showLichess) {
                     LichessScreen(
-                        onBack = { showLichess = false }
+                        onBack = { showLichess = false },
+                        hardwareConnected = connected,
+                        hardwarePressCount = pressCount,
+                        hardwareLastButton = received,
+                        onLedCommand = { command ->
+                            sendCommand(command)
+                        }
                     )
                 } else Column(
                     modifier = Modifier
