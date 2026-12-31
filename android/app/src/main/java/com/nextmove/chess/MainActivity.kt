@@ -56,8 +56,23 @@ class MainActivity : ComponentActivity() {
             MaterialTheme {
 
                 var showLichess by remember { mutableStateOf(false) }
+                var showSimulator by remember {
+                    mutableStateOf(false)
+                }
 
-                if (showLichess) {
+                if (showSimulator) {
+
+                    PhysicalBoardSimulator(
+                        onBack = { showSimulator = false },
+                        hardwareConnected = connected,
+                        hardwarePressCount = pressCount,
+                        hardwareLastButton = received,
+                        onLcdMessage = { line1, line2 ->
+                            sendLcdMessage(line1, line2)
+                        }
+                    )
+
+                } else if (showLichess) {
                     LichessScreen(
                         onBack = { showLichess = false },
                         hardwareConnected = connected,
@@ -98,6 +113,14 @@ class MainActivity : ComponentActivity() {
 
                     OutlinedButton(onClick = { showLichess = true }) {
                         Text("Open Lichess")
+                    }
+
+                    Button(
+                        onClick = {
+                            showSimulator = true
+                        }
+                    ) {
+                        Text("Physical Board Simulator")
                     }
 
                     HorizontalDivider()
