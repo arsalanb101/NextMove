@@ -22,7 +22,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.UUID
-
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 class MainActivity : ComponentActivity() {
 
     private var status by mutableStateOf("Disconnected")
@@ -31,6 +32,8 @@ class MainActivity : ComponentActivity() {
     private var connected by mutableStateOf(false)
     private var connecting by mutableStateOf(false)
     private var sending by mutableStateOf(false)
+
+    private val bluetoothWriteMutex = Mutex()
 
     private var socket: BluetoothSocket? = null
 
@@ -60,8 +63,8 @@ class MainActivity : ComponentActivity() {
                         hardwareConnected = connected,
                         hardwarePressCount = pressCount,
                         hardwareLastButton = received,
-                        onLedCommand = { command ->
-                            sendCommand(command)
+                        onLcdMessage = { line1, line2 ->
+                            sendLcdMessage(line1, line2)
                         }
                     )
                 } else Column(
@@ -117,6 +120,18 @@ class MainActivity : ComponentActivity() {
                                 Text("LED $command")
                             }
                         }
+                    }
+
+                    Button(
+                        enabled = connected && !sending,
+                        onClick = {
+                            sendLcdMessage(
+                                "HELLO FROM PHONE",
+                                "NextMove works!"
+                            )
+                        }
+                    ) {
+                        Text("Test LCD")
                     }
                 }
             }
@@ -220,27 +235,52 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun sendCommand(command: Char) {
+        sendRaw(command.toString())
+    }
 
+    private fun sendLcdMessage(line1: String, line2: String) {
+
+        fun clean(text: String): String {
+            return text.map {
+                if (it in ' '..'~' &&
+                    it != '@' &&
+                    it != '|'
+                ) it else ' '
+            }.joinToString("").take(16)
+        }
+
+        val message = "@${clean(line1)}|${clean(line2)}\n"
+
+        sendRaw(message)
+    }
+
+    private fun sendRaw(message: String) {
         val currentSocket = socket ?: return
-        if (!connected || sending) return
-
-        sending = true
 
         lifecycleScope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    currentSocket.outputStream.write(command.code)
-                    currentSocket.outputStream.flush()
+            bluetoothWriteMutex.withLock {
+
+                if (socket !== currentSocket || !connected) {
+                    return@withLock
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (socket === currentSocket) {
-                    disconnect()
-                    status = "Send error: ${e.message}"
-                }
-            } finally {
-                if (socket === currentSocket) {
+
+                sending = true
+
+                try {
+                    withContext(Dispatchers.IO) {
+                        currentSocket.outputStream.write(
+                            message.toByteArray(Charsets.US_ASCII)
+                        )
+                        currentSocket.outputStream.flush()
+                    }
+
+                } catch (e: CancellationException) {
+                    throw e
+
+                } catch (e: Exception) {
+                    status = "Bluetooth error: ${e.message}"
+
+                } finally {
                     sending = false
                 }
             }

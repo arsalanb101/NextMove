@@ -18,7 +18,7 @@ fun LichessScreen(
     hardwareConnected: Boolean,
     hardwarePressCount: Int,
     hardwareLastButton: String,
-    onLedCommand: (Char) -> Unit
+    onLcdMessage: (String, String) -> Unit
 ) {
 
     val context = LocalContext.current
@@ -191,6 +191,79 @@ fun LichessScreen(
             }
         }
     }
+
+    LaunchedEffect(
+        hardwareConnected,
+        streaming,
+        gameStatus,
+        myColor,
+        moves,
+        submitting,
+        pendingMove
+    ) {
+        if (!hardwareConnected) {
+            return@LaunchedEffect
+        }
+
+        val history = moves.split(" ")
+            .filter { it.isNotBlank() }
+
+        val currentTurn = if (history.size % 2 == 0) {
+            "white"
+        } else {
+            "black"
+        }
+
+        val gameFinished = gameStatus.lowercase() in setOf(
+            "mate", "resign", "stalemate",
+            "timeout", "outoftime", "draw",
+            "aborted", "cheat", "nostart",
+            "variantend", "unknownfinish"
+        )
+
+        val message = when {
+            gameFinished -> {
+                "GAME OVER" to gameStatus
+            }
+
+            !streaming -> {
+                "NEXTMOVE" to "Connect a game"
+            }
+
+            myColor.isBlank() || gameStatus != "started" -> {
+                "WAITING..." to "Loading game"
+            }
+
+            submitting -> {
+                "SUBMITTING MOVE" to "Please wait"
+            }
+
+            pendingMove != null -> {
+                "MOVE PENDING" to "Awaiting server"
+            }
+
+            currentTurn == myColor -> {
+                "YOUR TURN" to (
+                        if (history.isEmpty()) {
+                            "Select a move"
+                        } else {
+                            "Opp: ${history.last()}"
+                        }
+                        )
+            }
+
+            else -> {
+                "WAITING..." to "Opponent's turn"
+            }
+        }
+
+        android.util.Log.d(
+            "NextMoveLCD",
+            "${message.first} | ${message.second}"
+        )
+
+        onLcdMessage(message.first, message.second)
+    }
     // Automatically restore the saved token.
     LaunchedEffect(Unit) {
 
@@ -333,39 +406,7 @@ fun LichessScreen(
 
                                     "gameState" -> {
 
-                                        val previousMoves = moves.split(" ").filter {
-                                            it.isNotBlank()
-                                        }
-
                                         val updatedMoves = event.getString("moves")
-
-                                        val newMoves = updatedMoves.split(" ").filter {
-                                            it.isNotBlank()
-                                        }
-
-                                        if (
-                                            myColor.isNotEmpty() &&
-                                            newMoves.size > previousMoves.size &&
-                                            newMoves.take(previousMoves.size) == previousMoves
-                                        ) {
-
-                                            val opponentMoved =
-                                                (previousMoves.size until newMoves.size)
-                                                    .any { index ->
-
-                                                        val color = if (index % 2 == 0) {
-                                                            "white"
-                                                        } else {
-                                                            "black"
-                                                        }
-
-                                                        color != myColor
-                                                    }
-
-                                            if (opponentMoved) {
-                                                onLedCommand('2')
-                                            }
-                                        }
 
                                         if (updatedMoves != moves) {
                                             moveInput = ""
@@ -395,7 +436,12 @@ fun LichessScreen(
                                 }
                             }
 
-                            gameStatus = "Stream closed"
+                            if (gameStatus in listOf(
+                                    "started", "created", "Connecting..."
+                                )
+                            ) {
+                                gameStatus = "Stream closed"
+                            }
 
                         } catch (e: CancellationException) {
                             gameStatus = "Stopped"
