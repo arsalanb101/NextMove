@@ -32,6 +32,45 @@ object PhysicalBoardEngine {
         }
     }
 
+    fun standardUci(
+        moves: String,
+        uci: String
+    ): String {
+        return normalizeCastling(
+            reconstruct(moves),
+            uci
+        )
+    }
+
+    fun lichessUci(
+        moves: String,
+        uci: String
+    ): String {
+
+        val board = reconstruct(moves)
+
+        val origin = Square.valueOf(
+            uci.substring(0, 2).uppercase(Locale.ROOT)
+        )
+
+        val piece = board.getPiece(origin)
+
+        if (
+            piece != Piece.WHITE_KING &&
+            piece != Piece.BLACK_KING
+        ) {
+            return uci
+        }
+
+        return when (uci) {
+            "e1g1" -> "e1h1"
+            "e1c1" -> "e1a1"
+            "e8g8" -> "e8h8"
+            "e8c8" -> "e8a8"
+            else -> uci
+        }
+    }
+
     private fun normalizeCastling(
         board: Board,
         uci: String

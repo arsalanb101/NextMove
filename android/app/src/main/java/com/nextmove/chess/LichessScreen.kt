@@ -11,6 +11,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
+import com.github.bhlangonijr.chesslib.Piece
 
 @Composable
 fun LichessScreen(
@@ -53,6 +54,36 @@ fun LichessScreen(
 
     var pendingMove by remember {
         mutableStateOf<Pair<Int, String>?>(null)
+    }
+
+    var physicalMode by remember {
+        mutableStateOf(false)
+    }
+
+    var observed by remember {
+        mutableStateOf<Map<String, Piece>>(
+            PhysicalBoardEngine.expectedPosition("")
+        )
+    }
+
+    var acknowledgedMoves by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    var physicalFeedback by remember {
+        mutableStateOf("Synchronize the physical board.")
+    }
+
+    var physicalNotice by remember {
+        mutableStateOf<Pair<String, String>?>(null)
+    }
+
+    fun officialHistory(): String {
+
+        return moves.trim()
+            .split(Regex("\\s+"))
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
     }
 
     var handledHardwarePress by remember {
@@ -121,6 +152,10 @@ fun LichessScreen(
 
                     pendingMove = null
                     moveStatus = "Move rejected: HTTP $code"
+                    if (physicalMode) {
+                        physicalFeedback = "Lichess rejected the move. Check the board and try again."
+                        physicalNotice = "MOVE REJECTED" to "Check phone"
+                    }
 
                 } else if (code == 429) {
 
@@ -147,6 +182,130 @@ fun LichessScreen(
             } finally {
 
                 submitting = false
+            }
+        }
+    }
+
+    fun confirmPhysicalBoard() {
+
+        if (
+            !physicalMode ||
+            !streaming ||
+            gameStatus != "started" ||
+            myColor.isBlank() ||
+            submitting ||
+            pendingMove != null
+        ) {
+            return
+        }
+
+        val expected =
+            PhysicalBoardEngine.expectedPosition(moves)
+
+        val history = officialHistory()
+
+        // The physical board must first catch up
+        // with the official game position.
+        if (acknowledgedMoves != history) {
+
+            if (observed == expected) {
+
+                acknowledgedMoves = history
+
+                physicalFeedback = "Board synchronized!"
+
+                physicalNotice = null
+
+            } else {
+
+                val differences = expected.keys.filter {
+                    expected[it] != observed[it]
+                }
+
+                physicalFeedback =
+                    "Correct these squares: " +
+                            differences.joinToString(", ")
+
+                physicalNotice =
+                    "BOARD MISMATCH" to "Check phone"
+            }
+
+            return
+        }
+
+        val moveList = history.split(" ")
+            .filter { it.isNotBlank() }
+
+        val turn = if (moveList.size % 2 == 0) {
+            "white"
+        } else {
+            "black"
+        }
+
+        // Never submit moves during the opponent's turn.
+        if (turn != myColor) {
+
+            physicalFeedback = "Waiting for opponent."
+
+            return
+        }
+
+        // Detect our own physical move.
+        when (
+            val result = PhysicalBoardEngine.detectMove(
+                moves,
+                observed
+            )
+        ) {
+
+            is PhysicalBoardEngine.Result.Detected -> {
+
+                physicalFeedback =
+                    "Detected: ${result.move}"
+
+                physicalNotice = null
+
+                moveInput =
+                    PhysicalBoardEngine.lichessUci(
+                        moves,
+                        result.move
+                    )
+
+                submitSelectedMove()
+            }
+
+            PhysicalBoardEngine.Result.NoChange -> {
+
+                physicalFeedback = "No move detected."
+
+                physicalNotice =
+                    "NO CHANGE" to "Move a piece"
+            }
+
+            is PhysicalBoardEngine.Result.Mismatch -> {
+
+                physicalFeedback =
+                    "Invalid position. Changed squares: " +
+                            result.changedSquares.joinToString(", ")
+
+                physicalNotice =
+                    "BOARD MISMATCH" to "Correct position"
+            }
+
+            is PhysicalBoardEngine.Result.Ambiguous -> {
+
+                physicalFeedback = "Ambiguous position."
+
+                physicalNotice =
+                    "AMBIGUOUS MOVE" to "Check phone"
+            }
+
+            PhysicalBoardEngine.Result.InvalidObservation -> {
+
+                physicalFeedback = "Invalid observation."
+
+                physicalNotice =
+                    "SCAN ERROR" to "Try again"
             }
         }
     }
@@ -187,7 +346,11 @@ fun LichessScreen(
                 hardwareLastButton == "1"
             ) {
 
-                submitSelectedMove()
+                if (physicalMode) {
+                    confirmPhysicalBoard()
+                } else {
+                    submitSelectedMove()
+                }
             }
         }
     }
@@ -199,7 +362,10 @@ fun LichessScreen(
         myColor,
         moves,
         submitting,
-        pendingMove
+        pendingMove,
+        physicalMode,
+        acknowledgedMoves,
+        physicalNotice
     ) {
         if (!hardwareConnected) {
             return@LaunchedEffect
@@ -240,6 +406,20 @@ fun LichessScreen(
 
             pendingMove != null -> {
                 "MOVE PENDING" to "Awaiting server"
+            }
+
+            physicalMode && physicalNotice != null -> {
+                physicalNotice!!
+            }
+
+            physicalMode && acknowledgedMoves != officialHistory() -> {
+                "SYNC BOARD" to (
+                    if (acknowledgedMoves == null) {
+                        "Match phone"
+                    } else {
+                        "Move: ${history.lastOrNull().orEmpty()}"
+                    }
+                )
             }
 
             currentTurn == myColor -> {
@@ -331,7 +511,7 @@ fun LichessScreen(
         } else {
 
             OutlinedButton(
-                enabled = !streaming,
+                enabled = !streaming && !submitting,
                 onClick = {
                     scope.launch {
                         withContext(Dispatchers.IO) {
@@ -353,13 +533,33 @@ fun LichessScreen(
                 value = gameId,
                 onValueChange = { gameId = it },
                 label = { Text("Game ID") },
-                enabled = !streaming,
+                enabled = !streaming && !submitting,
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+            ) {
+                Text("Physical board mode")
+                Switch(
+                    checked = physicalMode,
+                    enabled = !streaming && !submitting,
+                    onCheckedChange = {
+                        physicalMode = it
+                        acknowledgedMoves = null
+                        physicalNotice = null
+                        physicalFeedback = "Synchronize the physical board."
+                        moveInput = ""
+                        moveStatus = ""
+                    }
+                )
+            }
+
             Button(
-                enabled = !streaming &&
+                enabled = !streaming && !submitting &&
                         gameId.trim().matches(
                             Regex("[a-zA-Z0-9]{8}")
                         ),
@@ -369,7 +569,11 @@ fun LichessScreen(
                     moves = ""
                     myColor = ""
                     pendingMove = null
+                    moveInput = ""
                     moveStatus = ""
+                    acknowledgedMoves = null
+                    physicalNotice = null
+                    physicalFeedback = "Synchronize the physical board."
                     gameStatus = "Connecting..."
 
                     streamJob = scope.launch {
@@ -410,6 +614,8 @@ fun LichessScreen(
 
                                         if (updatedMoves != moves) {
                                             moveInput = ""
+                                            physicalNotice = null
+                                            physicalFeedback = "Official position updated."
                                         }
 
                                         moves = updatedMoves
@@ -425,10 +631,45 @@ fun LichessScreen(
 
                                     if (history.size > index) {
 
-                                        moveStatus = if (history[index] == expectedMove) {
-                                            "Move confirmed: $expectedMove"
+                                        val historyBeforeMove =
+                                            history.take(index).joinToString(" ")
+
+                                        val actual = PhysicalBoardEngine.standardUci(
+                                            historyBeforeMove,
+                                            history[index]
+                                        )
+
+                                        val requested = PhysicalBoardEngine.standardUci(
+                                            historyBeforeMove,
+                                            expectedMove
+                                        )
+
+                                        if (actual == requested) {
+
+                                            moveStatus = "Move confirmed: $actual"
+
+                                            if (physicalMode) {
+
+                                                acknowledgedMoves = history
+                                                    .take(index + 1)
+                                                    .joinToString(" ")
+
+                                                physicalFeedback =
+                                                    "Your move confirmed by Lichess."
+
+                                                physicalNotice = null
+                                            }
+
                                         } else {
-                                            "Server position changed. Review moves."
+
+                                            moveStatus =
+                                                "Server position changed. Review moves."
+
+                                            if (physicalMode) {
+                                                acknowledgedMoves = null
+                                                physicalNotice = null
+                                                physicalFeedback = "Server position changed. Synchronize the board again."
+                                            }
                                         }
 
                                         pendingMove = null
@@ -497,7 +738,8 @@ fun LichessScreen(
                     moves = moves,
                     playerColor = myColor,
 
-                    canMove = streaming &&
+                    canMove = !physicalMode &&
+                            streaming &&
                             gameStatus == "started" &&
                             isMyTurn &&
                             !submitting &&
@@ -509,19 +751,74 @@ fun LichessScreen(
                 )
             }
 
-            OutlinedTextField(
-                value = moveInput,
-                onValueChange = { moveInput = it },
-                label = { Text("Move (e.g. e2e4)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+            if (!physicalMode) {
+                OutlinedTextField(
+                    value = moveInput,
+                    onValueChange = { moveInput = it },
+                    label = { Text("Move (e.g. e2e4)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
 
-            Button(
-                enabled = canSubmitMove(),
-                onClick = { submitSelectedMove() }
-            ) {
-                Text("Submit move")
+                Button(
+                    enabled = canSubmitMove(),
+                    onClick = { submitSelectedMove() }
+                ) {
+                    Text("Submit move")
+                }
+            } else if (myColor.isNotEmpty()) {
+
+                HorizontalDivider()
+
+                Text(
+                    "Simulated physical board",
+                    style = MaterialTheme.typography.titleMedium
+                )
+
+                val canEditPhysicalBoard =
+                    streaming &&
+                        gameStatus == "started" &&
+                        !submitting &&
+                        pendingMove == null
+
+                // Guard changes here so this also works with the original
+                // PhysicalBoardEditor (without an enabled parameter).
+                PhysicalBoardEditor(
+                    observed = observed,
+                    onObservedChange = { updatedBoard ->
+                        if (streaming && gameStatus == "started" &&
+                            !submitting && pendingMove == null
+                        ) {
+                            observed = updatedBoard
+                            physicalNotice = null
+                            physicalFeedback = "Board changed. Press confirm."
+                        }
+                    }
+                )
+
+                if (!canEditPhysicalBoard) {
+                    Text("Board changes are paused.")
+                }
+
+                Button(
+                    enabled = canEditPhysicalBoard,
+                    onClick = { confirmPhysicalBoard() }
+                ) {
+                    Text("Confirm physical board")
+                }
+
+                OutlinedButton(
+                    enabled = canEditPhysicalBoard,
+                    onClick = {
+                        observed = PhysicalBoardEngine.expectedPosition(moves)
+                        physicalNotice = null
+                        physicalFeedback = "Board copied. Press confirm."
+                    }
+                ) {
+                    Text("Copy official position (debug)")
+                }
+
+                Text(physicalFeedback)
             }
 
             Text(moveStatus)
